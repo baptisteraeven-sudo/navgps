@@ -388,7 +388,7 @@
       document.getElementById('wazeCount').textContent = `${wazeAlerts.length} signalement(s) actif(s).`;
     }
     // --- partage en ligne (Firebase Realtime Database, API REST) ---
-    const SHARED_DB = ''; // ex : https://xxxx-default-rtdb.europe-west1.firebasedatabase.app
+    const SHARED_DB = 'https://gps-radar-98e9d-default-rtdb.europe-west1.firebasedatabase.app';
     let team = localStorage.getItem('naviggps_team') || '', syncing = false, syncAgain = false;
     let pending = JSON.parse(localStorage.getItem('naviggps_pending') || '[]'); // envois en attente de réseau
     const saveWaze = () => {
