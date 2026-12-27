@@ -95,6 +95,13 @@
     .field .btn { flex: none; }
     .suggest { display: flex; flex-direction: column; gap: 4px; }
     .suggest button { text-align: left; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 0.85rem; }
+    #navBanner { position: fixed; top: 70px; left: 10px; right: 10px; z-index: 1050; display: none; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: #1d4ed8; border: 2px solid #93c5fd; }
+    #navBanner.active { display: flex; }
+    #navArrow { font-size: 2rem; line-height: 1; }
+    #navText { flex: 1; min-width: 0; font-weight: 800; }
+    #navRemain { font-size: 0.75rem; font-weight: 600; color: #dbeafe; }
+    #navBanner button { border: none; border-radius: 10px; background: #0f172a; color: #fff; padding: 10px; font-weight: 700; }
+    #btnStartNav { background: #16a34a; display: none; font-size: 1.05rem; }
   </style>
 </head>
 <body>
@@ -109,6 +116,12 @@
     <div class="pill" id="routeSummary" style="display:none;">—</div>
   </div>
   <button id="btnRecenter" type="button" aria-label="Recentrer">🎯</button>
+  <div id="navBanner">
+    <span id="navArrow">⬆️</span>
+    <div id="navText"><div id="navInstr"></div><div id="navRemain"></div></div>
+    <button id="btnVoice" type="button" aria-label="Couper ou activer la voix">🔊</button>
+    <button id="btnStopNav" type="button">Arrêter</button>
+  </div>
   <div id="speedBadge">
     <div id="speedVal">0</div>
     <div id="speedUnit">KM/H</div>
@@ -131,6 +144,7 @@
       <button class="btn" id="btnCalcRoute" type="button">Calculer</button>
       <button class="btn secondary" id="btnSimRoute" type="button">Simuler</button>
     </div>
+    <button class="btn" id="btnStartNav" type="button">▶ Démarrer la navigation</button>
     <div class="info" id="routeInfo">Saisissez une destination puis appuyez sur Calculer.</div>
   </section>
   <section id="sheetLufop" class="sheet">
@@ -236,9 +250,14 @@
         osc.start(); setTimeout(() => { osc.stop(); ctx.close(); }, 220);
       } catch (_) {}
     }
+    let voiceOn = true;
+    function say(text) {
+      if (!voiceOn || !('speechSynthesis' in window)) return;
+      const u = new SpeechSynthesisUtterance(text); u.lang = 'fr-FR'; window.speechSynthesis.speak(u);
+    }
     function speak(text, key) {
       if (lastSpokenKey === key || !('speechSynthesis' in window)) return; lastSpokenKey = key;
-      try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'fr-FR'; window.speechSynthesis.speak(u); } catch (_) {}
+      try { say(text); } catch (_) {}
     }
     function checkAlerts(lat, lon) {
       const all = [...lufopPois, ...wazeAlerts.map(a => ({ lat: a.lat, lon: a.lon, label: `${a.emoji} ${a.type}` }))];
@@ -265,6 +284,7 @@
         const size = map.getSize(), pt = map.latLngToContainerPoint(userPos);
         if (followUser && (Math.abs(pt.x - size.x / 2) > size.x * 0.15 || Math.abs(pt.y - size.y / 2) > size.y * 0.15)) map.panTo(userPos, { animate: true, duration: 0.8 });
       }
+      navUpdate(lat, lon, accuracy || 15, speedKmh || 0);
       checkAlerts(lat, lon);
     }
     let lastGoodFix = 0;
@@ -429,23 +449,130 @@
         document.getElementById('startSuggest').replaceChildren(); info.textContent = 'Position GPS saisie comme départ.';
       } catch (e) { info.textContent = e.message; }
     });
+    let steps = [], along = [], destination = null, routeTotal = null, nav = null;
+    async function fetchRoute(start, end) {
+      const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson&steps=true`);
+      const d = await r.json(); if (!d.routes?.length) throw new Error('Aucun itinéraire');
+      const route = d.routes[0];
+      routeCoords = route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+      destination = end; routeTotal = { m: route.distance, s: route.duration };
+      along = [0];
+      for (let i = 1; i < routeCoords.length; i++) along.push(along[i - 1] + distM(routeCoords[i - 1], routeCoords[i]));
+      let from = 0;
+      steps = (route.legs?.[0]?.steps || []).map(st => {
+        const p = [st.maneuver.location[1], st.maneuver.location[0]];
+        let best = from, bestD = Infinity;
+        for (let i = from; i < routeCoords.length; i++) { const d2 = distM(p, routeCoords[i]); if (d2 < bestD) { bestD = d2; best = i; } if (d2 < 1) break; }
+        from = best;
+        return { at: along[best], text: phrase(st), arrow: arrow(st), type: st.maneuver.type };
+      });
+      if (routeLayer) map.removeLayer(routeLayer);
+      routeLayer = L.polyline(routeCoords, { color: '#38bdf8', weight: 6 }).addTo(map);
+      document.getElementById('btnStartNav').style.display = 'block';
+      const km = (route.distance / 1000).toFixed(1), min = Math.round(route.duration / 60);
+      document.getElementById('routeInfo').textContent = `${km} km — ${min} min`;
+      const sum = document.getElementById('routeSummary'); sum.style.display = 'inline-flex'; sum.textContent = `${km} km • ${min} min`;
+    }
+    const TURNS = { 'left': 'à gauche', 'right': 'à droite', 'slight left': 'légèrement à gauche', 'slight right': 'légèrement à droite', 'sharp left': 'franchement à gauche', 'sharp right': 'franchement à droite' };
+    function phrase(st) {
+      const { type, modifier, exit } = st.maneuver, name = st.name || st.ref || '', on = name ? `, ${name}` : '';
+      const side = modifier?.includes('left') ? 'à gauche' : modifier?.includes('right') ? 'à droite' : '';
+      if (type === 'arrive') return 'vous arrivez à destination';
+      if (type === 'depart') return `suivez l'itinéraire${on}`;
+      if (type.includes('roundabout') || type === 'rotary') return type.startsWith('exit') ? `sortez du rond-point${on}` : `au rond-point, prenez la sortie ${exit || 1}${on}`;
+      if (modifier === 'uturn') return 'faites demi-tour';
+      if (type === 'off ramp') return `prenez la sortie ${side}${on}`;
+      if (type === 'fork') return `restez ${side || 'tout droit'}${on}`;
+      if (type === 'merge') return `insérez-vous${on}`;
+      return TURNS[modifier] ? `tournez ${TURNS[modifier]}${on}` : `continuez tout droit${on}`;
+    }
+    function arrow(st) {
+      const { type, modifier } = st.maneuver;
+      if (type === 'arrive') return '🏁';
+      if (type.includes('roundabout') || type === 'rotary') return '🔄';
+      if (modifier === 'uturn') return '↩️';
+      return modifier?.includes('left') ? (modifier === 'left' ? '⬅️' : '↖️') : modifier?.includes('right') ? (modifier === 'right' ? '➡️' : '↗️') : '⬆️';
+    }
+    function fmt(m) { return m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${Math.max(10, Math.round(m / 10) * 10)} m`; }
+    function spokenDist(m) { return m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} kilomètres` : `${Math.round(m / 50) * 50 || 50} mètres`; }
+    // Position projetée sur l'itinéraire : distance parcourue et écart à la route
+    function project(lat, lon) {
+      const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540;
+      let best = { off: Infinity, at: 0, i: 0 };
+      const scan = (a, b) => {
+        for (let i = a; i < b; i++) {
+          const ax = (routeCoords[i][1] - lon) * kx, ay = (routeCoords[i][0] - lat) * ky;
+          const dx = (routeCoords[i + 1][1] - lon) * kx - ax, dy = (routeCoords[i + 1][0] - lat) * ky - ay;
+          const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+          const off = Math.hypot(ax + t * dx, ay + t * dy);
+          if (off < best.off) best = { off, at: along[i] + t * (along[i + 1] - along[i]), i };
+        }
+      };
+      scan(Math.max(0, nav.i - 3), Math.min(routeCoords.length - 1, nav.i + 80));
+      if (best.off > 60) scan(0, routeCoords.length - 1);
+      return best;
+    }
+    function navUpdate(lat, lon, accuracy, speedKmh) {
+      if (!nav || nav.busy || routeCoords.length < 2) return;
+      const p = project(lat, lon); nav.i = p.i;
+      if (p.off > Math.max(60, accuracy * 1.5)) {
+        if (++nav.off >= 3 && Date.now() - nav.lastReroute > 15000) reroute(lat, lon);
+        return;
+      }
+      nav.off = 0;
+      const remain = Math.max(0, along[along.length - 1] - p.at);
+      if (remain < 30) { say('Vous êtes arrivé à destination.'); stopNav(); return; }
+      let k = steps.findIndex((st, n) => n > 0 && st.at > p.at + 10);
+      if (k < 0) k = steps.length - 1;
+      const st = steps[k]; if (!st) return;
+      const d = Math.max(0, st.at - p.at), fast = speedKmh > 70;
+      document.getElementById('navArrow').textContent = st.arrow;
+      document.getElementById('navInstr').textContent = `${fmt(d)} : ${st.text}`;
+      const min = Math.max(1, Math.round(routeTotal.s * remain / routeTotal.m / 60));
+      document.getElementById('navRemain').textContent = `Reste ${fmt(remain)} • ${min} min`;
+      const levels = fast ? [800, 300, 70] : [400, 150, 40];
+      let level = -1; levels.forEach((max, n) => { if (d <= max) level = n; });
+      const done = nav.said[k] ?? -1;
+      if (level > done) {
+        nav.said[k] = level;
+        say(level === 2 ? `Maintenant, ${st.text}` : `Dans ${spokenDist(d)}, ${st.text}`);
+      }
+    }
+    async function reroute(lat, lon) {
+      nav.busy = true; nav.lastReroute = Date.now(); say('Recalcul de l\'itinéraire.');
+      const current = nav;
+      try { await fetchRoute([lat, lon], destination); if (nav === current) { nav.i = 0; nav.off = 0; nav.said = {}; } }
+      catch (_) { document.getElementById('navRemain').textContent = 'Recalcul impossible, nouvel essai bientôt'; }
+      current.busy = false;
+    }
+    function stopNav() { nav = null; document.getElementById('navBanner').classList.remove('active'); }
+    document.getElementById('btnStartNav').addEventListener('click', () => {
+      stopSim(); closeSheets(); enableWakeLock();
+      nav = { i: 0, off: 0, said: {}, busy: false, lastReroute: 0 };
+      document.getElementById('navBanner').classList.add('active');
+      document.getElementById('navArrow').textContent = '🛰️';
+      document.getElementById('navInstr').textContent = 'Recherche de votre position...';
+      document.getElementById('navRemain').textContent = '';
+      say('Navigation démarrée.');   // dans le clic : débloque la voix sur Android
+      if (watchId === null) document.getElementById('btnGps').click();
+      setFollow(true);
+      if (userPos) { map.setView(userPos, 17); navUpdate(userPos[0], userPos[1], 15, 0); }
+    });
+    document.getElementById('btnStopNav').addEventListener('click', () => { stopNav(); window.speechSynthesis?.cancel(); });
+    document.getElementById('btnVoice').addEventListener('click', () => {
+      voiceOn = !voiceOn; document.getElementById('btnVoice').textContent = voiceOn ? '🔊' : '🔇';
+      if (voiceOn) say('Voix activée.'); else window.speechSynthesis?.cancel();
+    });
     document.getElementById('btnCalcRoute').addEventListener('click', async () => {
       const info = document.getElementById('routeInfo');
       try {
-        info.textContent = 'Calcul...';
+        info.textContent = 'Calcul...'; stopNav(); document.getElementById('btnStartNav').style.display = 'none';
         const startText = document.getElementById('startInput').value.trim(), endText = document.getElementById('endInput').value.trim();
         if (!endText) throw new Error('Saisissez une destination.');
         const start = startText ? await geocode('startInput') : await currentPosition();
         const end = await geocode('endInput');
-        const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson`);
-        const d = await r.json(); if (!d.routes?.length) throw new Error('Aucun itinéraire');
-        routeCoords = d.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]);
-        if (routeLayer) map.removeLayer(routeLayer);
-        routeLayer = L.polyline(routeCoords, { color: '#38bdf8', weight: 6 }).addTo(map);
+        await fetchRoute(start, end);
         setFollow(false); map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
-        const km = (d.routes[0].distance / 1000).toFixed(1), min = Math.round(d.routes[0].duration / 60);
-        info.textContent = `${km} km — ${min} min`;
-        const sum = document.getElementById('routeSummary'); sum.style.display = 'inline-flex'; sum.textContent = `${km} km • ${min} min`;
       } catch (e) { info.textContent = e.message; }
     });
     document.getElementById('btnSimRoute').addEventListener('click', () => {

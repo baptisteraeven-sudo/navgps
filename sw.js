@@ -1,4 +1,4 @@
-const CACHE_NAME = 'naviggps-shell-v4';
+const CACHE_NAME = 'naviggps-shell-v5';
 const SHELL_FILES = ['./index.html', './manifest.webmanifest'];
 
 self.addEventListener('install', event => {
