@@ -176,6 +176,11 @@
       <button class="wazeBtn" type="button" onclick="addWazeAlert('Objet route', '⚠️')"><span>⚠️</span>Objet</button>
     </div>
     <button class="btn danger" id="btnClearWaze" type="button">Vider les signalements</button>
+    <div class="row">
+      <input id="teamInput" type="text" placeholder="Code d'équipe" autocomplete="off" autocapitalize="none" />
+      <button class="btn" id="btnTeam" type="button" style="flex:none">Partager</button>
+    </div>
+    <div class="info" id="syncInfo">Signalements sur ce téléphone uniquement.</div>
     <div class="info" id="wazeCount">0 signalement(s) actif(s).</div>
   </section>
   <nav id="bottomBar">
@@ -382,19 +387,72 @@
       });
       document.getElementById('wazeCount').textContent = `${wazeAlerts.length} signalement(s) actif(s).`;
     }
+    // --- partage en ligne (Firebase Realtime Database, API REST) ---
+    const SHARED_DB = ''; // ex : https://xxxx-default-rtdb.europe-west1.firebasedatabase.app
+    let team = localStorage.getItem('naviggps_team') || '', syncing = false, syncAgain = false;
+    let pending = JSON.parse(localStorage.getItem('naviggps_pending') || '[]'); // envois en attente de réseau
+    const saveWaze = () => {
+      localStorage.setItem('naviggps_waze', JSON.stringify(wazeAlerts));
+      localStorage.setItem('naviggps_pending', JSON.stringify(pending));
+    };
+    const dbUrl = path => `${SHARED_DB}/equipes/${encodeURIComponent(team)}/signalements${path}.json`;
+    function setSyncInfo(text) { document.getElementById('syncInfo').textContent = text; }
+    async function sync() {
+      if (!SHARED_DB) return setSyncInfo('Partage en ligne pas encore configuré.');
+      if (!team) return setSyncInfo('Saisissez le code d\'équipe pour partager les signalements.');
+      if (syncing) { syncAgain = true; return; }
+      syncing = true;
+      try {
+        while (pending.length) {
+          const op = pending[0];
+          const r = await fetch(dbUrl(`/${op.id}`), op.alert ? { method: 'PUT', body: JSON.stringify(op.alert) } : { method: 'DELETE' });
+          if (!r.ok) throw r.status;
+          pending.shift(); saveWaze();
+        }
+        const r = await fetch(dbUrl(''), { cache: 'no-store' });
+        if (!r.ok) throw r.status;
+        const data = await r.json() || {};
+        if (!pending.length) {
+          wazeAlerts = Object.entries(data).filter(([, a]) => a && Number.isFinite(a.lat) && Number.isFinite(a.lon))
+            .map(([id, a]) => ({ id, type: String(a.type), emoji: String(a.emoji).slice(0, 4), lat: a.lat, lon: a.lon }));
+          saveWaze(); renderWaze();
+          if (userPos) checkAlerts(userPos[0], userPos[1]);
+        } else syncAgain = true;
+        setSyncInfo('Partagé avec l\'équipe.');
+      } catch (e) {
+        setSyncInfo(e === 401 || e === 403 ? 'Code d\'équipe refusé.' : 'Hors ligne : envoi dès le retour du réseau.');
+      }
+      syncing = false;
+      if (syncAgain) { syncAgain = false; sync(); }
+    }
+    function queue(id, alert) { if (SHARED_DB && team) { pending.push({ id, alert }); } saveWaze(); sync(); }
+    document.getElementById('teamInput').value = team;
+    document.getElementById('btnTeam').addEventListener('click', () => {
+      team = document.getElementById('teamInput').value.trim();
+      localStorage.setItem('naviggps_team', team);
+      // les signalements déjà présents ne sont pas envoyés : la base partagée fait foi
+      pending = []; saveWaze(); sync();
+    });
+    setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 20000);
+    window.addEventListener('online', sync);
+
     function removeWazeAlert(id) {
       map.closePopup();
       wazeAlerts = wazeAlerts.filter(a => a.id !== id);
-      localStorage.setItem('naviggps_waze', JSON.stringify(wazeAlerts)); renderWaze();
+      renderWaze(); queue(id, null);
       document.getElementById('alertBanner').classList.remove('active');
       if (userPos) checkAlerts(userPos[0], userPos[1]);
     }
     function addWazeAlert(type, emoji) {
       const c = userPos || [map.getCenter().lat, map.getCenter().lng];
-      wazeAlerts.push({ id: Date.now(), type, emoji, lat: c[0], lon: c[1] });
-      localStorage.setItem('naviggps_waze', JSON.stringify(wazeAlerts)); renderWaze(); closeSheets();
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      wazeAlerts.push({ id, type, emoji, lat: c[0], lon: c[1] });
+      renderWaze(); closeSheets(); queue(id, { type, emoji, lat: c[0], lon: c[1], ts: Date.now() });
     }
-    document.getElementById('btnClearWaze').addEventListener('click', () => { wazeAlerts = []; localStorage.removeItem('naviggps_waze'); renderWaze(); });
+    document.getElementById('btnClearWaze').addEventListener('click', () => {
+      if (SHARED_DB && team && !confirm('Effacer les signalements pour TOUTE l\'équipe ?')) return;
+      const ids = wazeAlerts.map(a => a.id); wazeAlerts = []; renderWaze(); ids.forEach(id => queue(id, null)); saveWaze();
+    });
     const picked = {};   // coordonnées choisies dans les suggestions, par champ
     function parseCoords(val) {
       const v = val.trim();
@@ -604,6 +662,7 @@
     }
     renderWaze();
     loadSharedRadars();
+    sync();
   </script>
 </body>
 </html>
