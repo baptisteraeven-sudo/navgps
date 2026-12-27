@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>NavigGPS Android — Lufop &amp; Alertes</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a; color: #f8fafc; overflow: hidden;
+    }
+    #map { position: fixed; inset: 0; z-index: 1; background: #1e293b; }
+    #alertBanner {
+      position: fixed; top: 10px; left: 10px; right: 10px; z-index: 1200;
+      display: none; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 14px; border-radius: 14px;
+      background: #b91c1c; border: 2px solid #fca5a5; color: #fff;
+      font-weight: 800; font-size: 1rem; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    #alertBanner.active { display: flex; }
+    #topHud {
+      position: fixed; top: 10px; left: 10px; right: 10px; z-index: 1000;
+      display: flex; gap: 8px; flex-wrap: wrap; pointer-events: none;
+    }
+    .pill {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid #334155;
+      border-radius: 999px; padding: 7px 12px; font-size: 0.8rem; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; }
+    .dot.ok { background: #22c55e; }
+    .dot.warn { background: #f59e0b; }
+    .dot.err { background: #ef4444; }
+    #speedBadge {
+      position: fixed; left: 12px; bottom: 88px; z-index: 1000;
+      width: 72px; height: 72px; border-radius: 50%;
+      background: rgba(15, 23, 42, 0.94); border: 3px solid #38bdf8;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    #speedVal { font-size: 1.45rem; font-weight: 800; line-height: 1; }
+    #speedUnit { font-size: 0.65rem; color: #94a3b8; font-weight: 700; }
+    #bottomBar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000;
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+      padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+      background: rgba(15, 23, 42, 0.96); border-top: 1px solid #334155;
+    }
+    .navBtn {
+      border: 1px solid #334155; background: #1e293b; color: #f8fafc;
+      border-radius: 12px; padding: 10px 4px; font-size: 0.72rem; font-weight: 700;
+      display: flex; flex-direction: column; align-items: center; gap: 3px; cursor: pointer;
+    }
+    .navBtn.active { background: #2563eb; border-color: #60a5fa; }
+    .navBtn.wake-on { background: #0f766e; border-color: #2dd4bf; }
+    .navBtn.warn { background: #b45309; border-color: #fbbf24; }
+    .sheet {
+      position: fixed; left: 8px; right: 8px; bottom: 80px; z-index: 1100;
+      max-height: 62vh; overflow-y: auto;
+      background: #0f172a; border: 1px solid #475569; border-radius: 18px;
+      padding: 14px; display: none; flex-direction: column; gap: 10px;
+      box-shadow: 0 -8px 28px rgba(0,0,0,0.55);
+    }
+    .sheet.open { display: flex; }
+    .sheet-head { display: flex; justify-content: space-between; align-items: center; }
+    .sheet h2 { margin: 0; font-size: 1rem; }
+    .closeBtn { background: #334155; color: #fff; border: none; border-radius: 8px; padding: 6px 10px; font-weight: 700; }
+    input[type="text"], input[type="file"] {
+      width: 100%; padding: 10px; border-radius: 10px;
+      border: 1px solid #475569; background: #1e293b; color: #f8fafc; font-size: 0.92rem;
+    }
+    .btn { padding: 11px 12px; border: none; border-radius: 10px; background: #2563eb; color: #fff; font-weight: 700; }
+    .btn.secondary { background: #334155; }
+    .btn.danger { background: #dc2626; }
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; }
+    .wazeGrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .wazeBtn {
+      background: #1e293b; border: 1px solid #475569; color: #f8fafc;
+      border-radius: 12px; padding: 12px 6px; font-weight: 700; font-size: 0.8rem;
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+    }
+    .info { font-size: 0.82rem; color: #cbd5e1; background: #1e293b; padding: 8px 10px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="alertBanner">
+    <span id="alertText">Zone de danger</span>
+    <span id="alertDist">— m</span>
+  </div>
+  <div id="topHud">
+    <div class="pill"><span id="gpsDot" class="dot"></span><span id="gpsStatus">GPS arrêté</span></div>
+    <div class="pill"><span id="wakeDot" class="dot"></span><span id="wakeStatus">Veille normale</span></div>
+    <div class="pill" id="routeSummary" style="display:none;">—</div>
+  </div>
+  <div id="speedBadge">
+    <div id="speedVal">0</div>
+    <div id="speedUnit">KM/H</div>
+  </div>
+  <section id="sheetRoute" class="sheet">
+    <div class="sheet-head">
+      <h2>Itinéraire (OSRM)</h2>
+      <button class="closeBtn" type="button" onclick="closeSheets()">Fermer</button>
+    </div>
+    <input id="startInput" type="text" placeholder="Départ (vide = position GPS)" />
+    <input id="endInput" type="text" placeholder="Destination (ex: Amiens, Rouen)" />
+    <div class="row">
+      <button class="btn" id="btnCalcRoute" type="button">Calculer</button>
+      <button class="btn secondary" id="btnSimRoute" type="button">Simuler</button>
+    </div>
+    <div class="info" id="routeInfo">Saisissez une destination puis appuyez sur Calculer.</div>
+  </section>
+  <section id="sheetLufop" class="sheet">
+    <div class="sheet-head">
+      <h2>Base radar Lufop</h2>
+      <button class="closeBtn" type="button" onclick="closeSheets()">Fermer</button>
+    </div>
+    <div class="info">Importez un fichier <b>.csv</b> (lon,lat,label) ou <b>.gpx</b>.</div>
+    <div class="info">La base partagée se charge automatiquement. Source : <a href="https://lufop.net" style="color:#38bdf8">Lufop.net</a> (licence ODbL).</div>
+    <input id="lufopFile" type="file" accept=".csv,.gpx,.txt" />
+    <div class="row">
+      <button class="btn secondary" id="btnDemoLufop" type="button">Zones démo</button>
+      <button class="btn danger" id="btnClearLufop" type="button">Effacer</button>
+    </div>
+    <div class="info" id="lufopCount">0 zone(s) chargée(s).</div>
+  </section>
+  <section id="sheetWaze" class="sheet">
+    <div class="sheet-head">
+      <h2>Signaler un événement</h2>
+      <button class="closeBtn" type="button" onclick="closeSheets()">Fermer</button>
+    </div>
+    <div class="wazeGrid">
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Police', '👮')"><span>👮</span>Police</button>
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Radar mobile', '📸')"><span>📸</span>Radar</button>
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Accident', '💥')"><span>💥</span>Accident</button>
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Travaux', '🚧')"><span>🚧</span>Travaux</button>
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Bouchon', '🚗')"><span>🚗</span>Bouchon</button>
+      <button class="wazeBtn" type="button" onclick="addWazeAlert('Objet route', '⚠️')"><span>⚠️</span>Objet</button>
+    </div>
+    <button class="btn danger" id="btnClearWaze" type="button">Vider les signalements</button>
+    <div class="info" id="wazeCount">0 signalement(s) actif(s).</div>
+  </section>
+  <nav id="bottomBar">
+    <button class="navBtn" id="btnGps" type="button"><span>🛰️</span>GPS</button>
+    <button class="navBtn" id="btnWake" type="button"><span>☀️</span>Écran</button>
+    <button class="navBtn" type="button" onclick="toggleSheet('sheetRoute')"><span>🧭</span>Trajet</button>
+    <button class="navBtn" type="button" onclick="toggleSheet('sheetLufop')"><span>📷</span>Lufop</button>
+    <button class="navBtn warn" type="button" onclick="toggleSheet('sheetWaze')"><span>🚨</span>Alerte</button>
+  </nav>
+  <video id="wakeVideo" playsinline muted loop style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;"></video>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    L.TileLayer.prototype.options.referrerPolicy = 'strict-origin-when-cross-origin';
+    const map = L.map('map', { zoomControl: false, preferCanvas: true }).setView([50.068, 1.387], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+    let watchId = null, userPos = null, userMarker = null, accuracyCircle = null, followUser = true;
+    let routeCoords = [], routeLayer = null, simTimer = null, simIndex = 0;
+    let lufopPois = [], wazeAlerts = JSON.parse(localStorage.getItem('naviggps_waze') || '[]');
+    const lufopLayer = L.layerGroup().addTo(map), wazeLayer = L.layerGroup().addTo(map);
+    let wakeLockSentinel = null, wakeWanted = false, lastBeepAt = 0, lastSpokenKey = '';
+    function closeSheets() { document.querySelectorAll('.sheet').forEach(s => s.classList.remove('open')); }
+    function toggleSheet(id) {
+      const el = document.getElementById(id), open = el.classList.contains('open');
+      closeSheets(); if (!open) el.classList.add('open');
+    }
+    map.on('dragstart', () => { followUser = false; });
+    function updateWakeUI(active, text) {
+      document.getElementById('wakeDot').className = 'dot ' + (active ? 'ok' : '');
+      document.getElementById('wakeStatus').textContent = text;
+      document.getElementById('btnWake').classList.toggle('wake-on', active);
+    }
+    async function enableWakeLock() {
+      wakeWanted = true;
+      if ('wakeLock' in navigator) {
+        try { wakeLockSentinel = await navigator.wakeLock.request('screen'); updateWakeUI(true, 'Écran actif'); return; } catch (_) {}
+      }
+      try {
+        const video = document.getElementById('wakeVideo');
+        if (!video.srcObject) {
+          const canvas = document.createElement('canvas'); canvas.width = 2; canvas.height = 2;
+          canvas.getContext('2d').fillRect(0, 0, 2, 2); video.srcObject = canvas.captureStream(1);
+        }
+        await video.play(); updateWakeUI(true, 'Écran actif (secours)');
+      } catch (_) { updateWakeUI(false, 'Veille normale'); }
+    }
+    async function disableWakeLock() {
+      wakeWanted = false;
+      if (wakeLockSentinel) { try { await wakeLockSentinel.release(); } catch (_) {} wakeLockSentinel = null; }
+      document.getElementById('wakeVideo').pause(); updateWakeUI(false, 'Veille normale');
+    }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeWanted) enableWakeLock(); });
+    document.getElementById('btnWake').addEventListener('click', () => { wakeWanted ? disableWakeLock() : enableWakeLock(); });
+    function distM(a, b) {
+      const R = 6371000, r = d => d * Math.PI / 180;
+      const dLat = r(b[0] - a[0]), dLon = r(b[1] - a[1]);
+      const s = Math.sin(dLat / 2) ** 2 + Math.cos(r(a[0])) * Math.cos(r(b[0])) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+    }
+    function beep() {
+      const now = Date.now(); if (now - lastBeepAt < 3000) return; lastBeepAt = now;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator(); osc.frequency.value = 880; osc.connect(ctx.destination);
+        osc.start(); setTimeout(() => { osc.stop(); ctx.close(); }, 220);
+      } catch (_) {}
+    }
+    function speak(text, key) {
+      if (lastSpokenKey === key || !('speechSynthesis' in window)) return; lastSpokenKey = key;
+      try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'fr-FR'; window.speechSynthesis.speak(u); } catch (_) {}
+    }
+    function checkAlerts(lat, lon) {
+      const all = [...lufopPois, ...wazeAlerts.map(a => ({ lat: a.lat, lon: a.lon, label: `${a.emoji} ${a.type}` }))];
+      let nearest = null;
+      for (const item of all) { const d = distM([lat, lon], [item.lat, item.lon]); if (d <= 500 && (!nearest || d < nearest.d)) nearest = { d, item }; }
+      const banner = document.getElementById('alertBanner');
+      if (nearest) {
+        const m = Math.round(nearest.d);
+        document.getElementById('alertText').textContent = nearest.item.label;
+        document.getElementById('alertDist').textContent = `${m} m`;
+        banner.classList.add('active'); beep(); speak(`Attention, ${nearest.item.label} à ${m} mètres`, nearest.item.label);
+      } else { banner.classList.remove('active'); lastSpokenKey = ''; }
+    }
+    function setGpsUI(state, text) { document.getElementById('gpsDot').className = 'dot ' + state; document.getElementById('gpsStatus').textContent = text; }
+    function updatePosition(lat, lon, accuracy, speedKmh) {
+      userPos = [lat, lon]; document.getElementById('speedVal').textContent = Math.round(speedKmh || 0);
+      if (!userMarker) {
+        userMarker = L.circleMarker(userPos, { radius: 9, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }).addTo(map);
+        accuracyCircle = L.circle(userPos, { radius: accuracy || 15, color: '#38bdf8', weight: 1, fillOpacity: 0.15 }).addTo(map);
+        map.setView(userPos, 16);
+      } else {
+        userMarker.setLatLng(userPos); accuracyCircle.setLatLng(userPos).setRadius(accuracy || 15);
+        if (followUser) map.panTo(userPos, { animate: true });
+      }
+      checkAlerts(lat, lon);
+    }
+    document.getElementById('btnGps').addEventListener('click', () => {
+      const btn = document.getElementById('btnGps');
+      if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; btn.classList.remove('active'); setGpsUI('', 'GPS arrêté'); return; }
+      if (!window.isSecureContext) { setGpsUI('warn', 'HTTPS requis'); return; }
+      followUser = true; btn.classList.add('active'); setGpsUI('warn', 'Recherche...'); enableWakeLock();
+      watchId = navigator.geolocation.watchPosition(
+        pos => { updatePosition(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, (pos.coords.speed || 0) * 3.6); setGpsUI('ok', `GPS ±${Math.round(pos.coords.accuracy)} m`); },
+        err => { setGpsUI('err', `Erreur GPS ${err.code}`); btn.classList.remove('active'); watchId = null; },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      );
+    });
+    function renderLufop() {
+      lufopLayer.clearLayers();
+      lufopPois.forEach(p => { L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', weight: 1.5, fillColor: '#ef4444', fillOpacity: 0.9 }).bindPopup(p.label).addTo(lufopLayer); });
+      document.getElementById('lufopCount').textContent = `${lufopPois.length} zone(s) chargée(s).`;
+    }
+    function parseRadars(name, text) {
+      const parsed = [];
+      if (name.toLowerCase().endsWith('.gpx')) {
+        const xml = new DOMParser().parseFromString(text, 'application/xml');
+        xml.querySelectorAll('wpt, trkpt').forEach(pt => {
+          const lat = parseFloat(pt.getAttribute('lat')), lon = parseFloat(pt.getAttribute('lon'));
+          if (!Number.isNaN(lat) && !Number.isNaN(lon)) parsed.push({ lat, lon, label: pt.querySelector('name')?.textContent || 'Zone radar' });
+        });
+      } else {
+        text.split(/\r?\n/).forEach(line => {
+          const p = line.split(/[;,]/).map(s => s.trim().replace(/^"|"$/g, ''));
+          const lon = parseFloat(p[0]), lat = parseFloat(p[1]);
+          if (!Number.isNaN(lat) && !Number.isNaN(lon)) parsed.push({ lat, lon, label: p[2] || 'Zone radar' });
+        });
+      }
+      return parsed;
+    }
+    async function readText(source) {
+      const buf = await source.arrayBuffer();
+      try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+      catch (_) { return new TextDecoder('windows-1252').decode(buf); }
+    }
+    async function loadSharedRadars() {
+      const count = document.getElementById('lufopCount');
+      try {
+        const r = await fetch('./radars.csv', { cache: 'no-cache' });
+        if (!r.ok) throw new Error(r.status);
+        const parsed = parseRadars('radars.csv', await readText(r));
+        if (!parsed.length) throw new Error('vide');
+        lufopPois = parsed; renderLufop();
+      } catch (_) { count.textContent = 'Aucune base partagée (radars.csv) : importez un fichier.'; }
+    }
+    document.getElementById('lufopFile').addEventListener('change', async e => {
+      const file = e.target.files[0]; if (!file) return;
+      lufopPois = parseRadars(file.name, await readText(file)); renderLufop();
+    });
+    document.getElementById('btnDemoLufop').addEventListener('click', () => {
+      const c = routeCoords.length ? routeCoords[Math.floor(routeCoords.length / 2)] : [map.getCenter().lat, map.getCenter().lng];
+      lufopPois = [{ lat: c[0], lon: c[1], label: 'Radar fixe démo (80 km/h)' }]; renderLufop();
+    });
+    document.getElementById('btnClearLufop').addEventListener('click', () => { lufopPois = []; renderLufop(); });
+    function renderWaze() {
+      wazeLayer.clearLayers();
+      wazeAlerts.forEach(a => {
+        const icon = L.divIcon({ html: `<div style="font-size:20px">${a.emoji}</div>`, className: '', iconSize: [24, 24], iconAnchor: [12, 12] });
+        L.marker([a.lat, a.lon], { icon }).bindPopup(a.type).addTo(wazeLayer);
+      });
+      document.getElementById('wazeCount').textContent = `${wazeAlerts.length} signalement(s) actif(s).`;
+    }
+    function addWazeAlert(type, emoji) {
+      const c = userPos || [map.getCenter().lat, map.getCenter().lng];
+      wazeAlerts.push({ id: Date.now(), type, emoji, lat: c[0], lon: c[1] });
+      localStorage.setItem('naviggps_waze', JSON.stringify(wazeAlerts)); renderWaze(); closeSheets();
+    }
+    document.getElementById('btnClearWaze').addEventListener('click', () => { wazeAlerts = []; localStorage.removeItem('naviggps_waze'); renderWaze(); });
+    async function geocode(val) {
+      const m = val.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+      if (m) return [parseFloat(m[1]), parseFloat(m[2])];
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(val)}`);
+      const d = await r.json(); if (!d.length) throw new Error('Lieu introuvable');
+      return [parseFloat(d[0].lat), parseFloat(d[0].lon)];
+    }
+    document.getElementById('btnCalcRoute').addEventListener('click', async () => {
+      const info = document.getElementById('routeInfo');
+      try {
+        info.textContent = 'Calcul...';
+        const startText = document.getElementById('startInput').value.trim(), endText = document.getElementById('endInput').value.trim();
+        const start = startText ? await geocode(startText) : (userPos || [map.getCenter().lat, map.getCenter().lng]);
+        const end = await geocode(endText);
+        const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson`);
+        const d = await r.json(); if (!d.routes?.length) throw new Error('Aucun itinéraire');
+        routeCoords = d.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+        if (routeLayer) map.removeLayer(routeLayer);
+        routeLayer = L.polyline(routeCoords, { color: '#38bdf8', weight: 6 }).addTo(map);
+        map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
+        const km = (d.routes[0].distance / 1000).toFixed(1), min = Math.round(d.routes[0].duration / 60);
+        info.textContent = `${km} km — ${min} min`;
+        const sum = document.getElementById('routeSummary'); sum.style.display = 'inline-flex'; sum.textContent = `${km} km • ${min} min`;
+      } catch (e) { info.textContent = e.message; }
+    });
+    document.getElementById('btnSimRoute').addEventListener('click', () => {
+      if (simTimer) { clearInterval(simTimer); simTimer = null; return; }
+      if (!routeCoords.length) return;
+      closeSheets(); enableWakeLock(); followUser = true; simIndex = 0;
+      simTimer = setInterval(() => {
+        if (simIndex >= routeCoords.length) { clearInterval(simTimer); simTimer = null; return; }
+        const [lat, lon] = routeCoords[simIndex]; updatePosition(lat, lon, 10, 80); simIndex += 2;
+      }, 350);
+    });
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
+    }
+    renderWaze();
+    loadSharedRadars();
+  </script>
+</body>
+</html>
