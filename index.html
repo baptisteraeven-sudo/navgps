@@ -109,6 +109,7 @@
   <div id="alertBanner">
     <span id="alertText">Zone de danger</span>
     <span id="alertDist">— m</span>
+    <button id="btnGone" type="button" style="display:none;border:none;border-radius:10px;padding:10px;background:#fff;color:#b91c1c;font-weight:800;">Plus là</button>
   </div>
   <div id="topHud">
     <div class="pill"><span id="gpsDot" class="dot"></span><span id="gpsStatus">GPS arrêté</span></div>
@@ -260,7 +261,7 @@
       try { say(text); } catch (_) {}
     }
     function checkAlerts(lat, lon) {
-      const all = [...lufopPois, ...wazeAlerts.map(a => ({ lat: a.lat, lon: a.lon, label: `${a.emoji} ${a.type}` }))];
+      const all = [...lufopPois, ...wazeAlerts.map(a => ({ lat: a.lat, lon: a.lon, label: `${a.emoji} ${a.type}`, id: a.id }))];
       let nearest = null;
       for (const item of all) { const d = distM([lat, lon], [item.lat, item.lon]); if (d <= 500 && (!nearest || d < nearest.d)) nearest = { d, item }; }
       const banner = document.getElementById('alertBanner');
@@ -268,6 +269,8 @@
         const m = Math.round(nearest.d);
         document.getElementById('alertText').textContent = nearest.item.label;
         document.getElementById('alertDist').textContent = `${m} m`;
+        const gone = document.getElementById('btnGone');
+        gone.style.display = nearest.item.id ? 'block' : 'none'; gone.onclick = () => removeWazeAlert(nearest.item.id);
         banner.classList.add('active'); beep(); speak(`Attention, ${nearest.item.label} à ${m} mètres`, nearest.item.label);
       } else { banner.classList.remove('active'); lastSpokenKey = ''; }
     }
@@ -369,10 +372,22 @@
     function renderWaze() {
       wazeLayer.clearLayers();
       wazeAlerts.forEach(a => {
-        const icon = L.divIcon({ html: `<div style="font-size:20px">${a.emoji}</div>`, className: '', iconSize: [24, 24], iconAnchor: [12, 12] });
-        L.marker([a.lat, a.lon], { icon }).bindPopup(a.type).addTo(wazeLayer);
+        const icon = L.divIcon({ html: `<div style="font-size:24px;line-height:40px;text-align:center">${a.emoji}</div>`, className: '', iconSize: [40, 40], iconAnchor: [20, 20] });
+        const box = document.createElement('div'), title = document.createElement('b'), del = document.createElement('button');
+        title.textContent = `${a.emoji} ${a.type}`;
+        del.type = 'button'; del.textContent = 'Supprimer'; del.className = 'btn danger'; del.style.cssText = 'display:block;width:100%;margin-top:8px';
+        del.addEventListener('click', () => removeWazeAlert(a.id));
+        box.append(title, del);
+        L.marker([a.lat, a.lon], { icon }).bindPopup(box).addTo(wazeLayer);
       });
       document.getElementById('wazeCount').textContent = `${wazeAlerts.length} signalement(s) actif(s).`;
+    }
+    function removeWazeAlert(id) {
+      map.closePopup();
+      wazeAlerts = wazeAlerts.filter(a => a.id !== id);
+      localStorage.setItem('naviggps_waze', JSON.stringify(wazeAlerts)); renderWaze();
+      document.getElementById('alertBanner').classList.remove('active');
+      if (userPos) checkAlerts(userPos[0], userPos[1]);
     }
     function addWazeAlert(type, emoji) {
       const c = userPos || [map.getCenter().lat, map.getCenter().lng];
